@@ -1,6 +1,10 @@
 # PIPELINE CHOICE: extract_frames() (seek-based) is used for the real pipeline.
-# It matched extract_frames_sequential() on 50/50 frames (FF++ c23 originals and
-# Celeb-DF v2 real/fake). Sequential extraction is kept as a checking tool.
+# Measured agreement with extract_frames_sequential() (10 evenly spaced frames per video):
+#   FF++ c23 originals: 5 videos, 50/50 frames identical
+#   Celeb-DF v2 (5 each from Celeb-real, Celeb-synthesis, YouTube-real):
+#     15 videos, 150/150 frames identical
+# Only the first 5 files per folder (sorted) were tested; FF++ fakes are untested.
+# Sequential extraction is kept as a checking tool.
 
 import cv2
 from pathlib import Path
@@ -148,17 +152,6 @@ def extract_frames_sequential(video_path, num_frames):
 
 
 def save_frames(video_path, num_frames, output_folder):
-    """
-    Extract frames with the seek method and save them as PNG files.
-
-    Args:
-        video_path (str or Path): Path to the input video.
-        num_frames (int): Number of frames to extract.
-        output_folder (str or Path): Folder to save the PNGs in.
-
-    Returns:
-        int: Number of frames successfully saved.
-    """
     output_folder = Path(output_folder)
     output_folder.mkdir(parents=True, exist_ok=True)
 
@@ -173,8 +166,8 @@ def save_frames(video_path, num_frames, output_folder):
         else:
             print(f"Warning: failed to write {out_path}")
 
-    if saved != num_frames:
-        print(f"Warning: {video_id}: saved {saved} of {num_frames} requested frames")
+    if saved != len(indices):
+        print(f"Warning: {video_id}: extracted {len(indices)} frames but saved only {saved}")
     return saved
 
 
@@ -210,20 +203,14 @@ def compare_methods(video_path, num_frames=10):
     return identical, len(frames_seq)
 
 
-def compare_folder(folder, max_videos=5, num_frames=10):
-    """
-    Run compare_methods on the first few videos in a folder.
+def compare_folder(folder, label, max_videos=5, num_frames=10):
+    folder = Path(folder)
+    if not folder.exists():
+        print(f"\n{label}: folder not found: {folder}")
+        return
 
-    Args:
-        folder (Path): Folder containing .mp4 files.
-        max_videos (int): Maximum number of videos to test.
-        num_frames (int): Number of frames to extract per video.
-
-    Returns:
-        None
-    """
     video_files = sorted(folder.rglob("*.mp4"))[:max_videos]
-    print(f"\n{folder.name}: testing {len(video_files)} videos")
+    print(f"\n{label}: testing {len(video_files)} videos")
 
     for video_file in video_files:
         result = compare_methods(video_file, num_frames)
@@ -234,10 +221,16 @@ def compare_folder(folder, max_videos=5, num_frames=10):
 
 if __name__ == "__main__":
     PROJECT_ROOT = Path(__file__).resolve().parent.parent
-    ff_folder = PROJECT_ROOT / "data" / "raw" / "ff++" / "original_sequences" / "youtube" / "c23" / "videos"
+    raw = PROJECT_ROOT / "data" / "raw"
+    ff_folder = raw / "ff++" / "original_sequences" / "youtube" / "c23" / "videos"
     out_dir = PROJECT_ROOT / "data" / "test_output" / "183"
+
+    if not ff_folder.exists():
+        raise SystemExit(f"FF++ folder not found: {ff_folder}")
 
     n = save_frames(ff_folder / "183.mp4", 10, out_dir)
     print(f"Saved {n} frames to {out_dir}")
 
-    compare_folder(ff_folder)
+    compare_folder(ff_folder, "FF++ c23 original")
+    for name in ["Celeb-real", "Celeb-synthesis", "YouTube-real"]:
+        compare_folder(raw / "celeb_df_v2" / name, f"Celeb-DF {name}")
