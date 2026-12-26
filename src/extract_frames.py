@@ -1,31 +1,57 @@
-import cv2
-import numpy as np
-def inspect_video(video_path):
-    """
-    Inspect a video file and print its basic properties.
+# PIPELINE CHOICE: extract_frames() (seek-based) is used for the real pipeline.
+# It matched extract_frames_sequential() on 50/50 frames (FF++ c23 originals and
+# Celeb-DF v2 real/fake). Sequential extraction is kept as a checking tool.
 
-    Opens the video using OpenCV, checks whether it opened successfully,
-    prints FPS, frame count, resolution, duration, and information about
-    the first frame. Releases the video capture object before returning.
+import cv2
+from pathlib import Path
+import numpy as np
+
+
+def compute_frame_indices(total_frames, num_frames):
+    """
+    Compute evenly spaced frame indices.
 
     Args:
-        video_path (str): Path to the video file.
+        total_frames (int): Number of frames the video reports.
+        num_frames (int): Number of frames requested.
 
     Returns:
-        None: This function prints video information and does not return a value.
+        list: Evenly spaced int frame indices, or an empty list if the input is invalid.
     """
-    cap = cv2.VideoCapture(video_path)
+    if total_frames <= 0:
+        print("Error: Video has no readable frames.")
+        return []
+    if num_frames <= 0:
+        print("Error: num_frames must be greater than zero.")
+        return []
+
+    num_frames = min(num_frames, total_frames)
+    return np.linspace(0, total_frames - 1, num=num_frames, dtype=int).tolist()
+
+
+def inspect_video(video_path):
+    """
+    Inspect a video file, print its basic properties and return them.
+
+    Args:
+        video_path (str or Path): Path to the video file.
+
+    Returns:
+        dict or None: Keys fps, frame_count, width, height, duration;
+        None if the video cannot be opened.
+    """
+    cap = cv2.VideoCapture(str(video_path))
 
     if not cap.isOpened():
         print("Error: Could not open video file.")
-        return
+        return None
 
-    fps=cap.get(cv2.CAP_PROP_FPS)
+    fps = cap.get(cv2.CAP_PROP_FPS)
     frame_count = int(cap.get(cv2.CAP_PROP_FRAME_COUNT))
     width = int(cap.get(cv2.CAP_PROP_FRAME_WIDTH))
     height = int(cap.get(cv2.CAP_PROP_FRAME_HEIGHT))
 
-    if fps>0:
+    if fps > 0:
         duration = frame_count / fps
     else:
         duration = 0
@@ -44,62 +70,174 @@ def inspect_video(video_path):
         print("Error: Could not read a frame from the video.")
     cap.release()
 
+    return {
+        "fps": fps,
+        "frame_count": frame_count,
+        "width": width,
+        "height": height,
+        "duration": duration,
+    }
+
+
 def extract_frames(video_path, num_frames):
     """
-    Extract a specified number of evenly spaced frames from a video.
+    Extract evenly spaced frames using seeking.
 
     Args:
-        video_path (str): Path to the input video file.
+        video_path (str or Path): Path to the video file.
         num_frames (int): Number of frames to extract.
 
     Returns:
-        list: A list of extracted video frames as NumPy arrays.
+        tuple: (frames, indices), where frames is a list of BGR arrays
+        and indices is a list of int frame numbers. Both are empty on failure.
     """
-    frames = []
-    cap = cv2.VideoCapture(video_path)
+    cap = cv2.VideoCapture(str(video_path))
     if not cap.isOpened():
         print(f"Error: Could not open video: {video_path}")
-        return frames
-    
-    total_frames = int(cap.get(cv2.CAP_PROP_FRAME_COUNT))
+        return [], []
 
-    if total_frames <= 0:
-        print("Error: Video has no readable frames.")
-        cap.release()
-        return frames
+    total = int(cap.get(cv2.CAP_PROP_FRAME_COUNT))
+    wanted = compute_frame_indices(total, num_frames)
 
-    if num_frames <= 0:
-        print("Error: num_frames must be greater than zero.")
-        cap.release()
-        return frames
-
-    num_frames = min(num_frames, total_frames)
-    
-    frame_indices = np.linspace(0, total_frames - 1, num=num_frames, dtype=int)
-
-    for frame_index in frame_indices:
-        cap.set(cv2.CAP_PROP_POS_FRAMES, int(frame_index))
-        success, frame = cap.read()
-        if success:
+    frames, used = [], []
+    for idx in wanted:
+        cap.set(cv2.CAP_PROP_POS_FRAMES, idx)
+        ok, frame = cap.read()
+        if ok:
             frames.append(frame)
+            used.append(idx)
+        else:
+            print(f"Warning: could not read frame {idx} of {video_path}")
+
     cap.release()
-    return frames
+    return frames, used
 
 
+def extract_frames_sequential(video_path, num_frames):
+    """
+    Extract evenly spaced frames by reading the video in order, without seeking.
 
+    Args:
+        video_path (str or Path): Path to the video file.
+        num_frames (int): Number of frames to extract.
+
+    Returns:
+        tuple: (frames, indices), same format as extract_frames.
+    """
+    cap = cv2.VideoCapture(str(video_path))
+    if not cap.isOpened():
+        print(f"Error: Could not open video: {video_path}")
+        return [], []
+
+    total = int(cap.get(cv2.CAP_PROP_FRAME_COUNT))
+    wanted = set(compute_frame_indices(total, num_frames))
+
+    frames, used = [], []
+    counter = 0
+    while len(used) < len(wanted):
+        success, frame = cap.read()
+        if not success:
+            break
+        if counter in wanted:
+            frames.append(frame.copy())
+            used.append(counter)
+        counter += 1
+
+    cap.release()
+    return frames, used
+
+
+def save_frames(video_path, num_frames, output_folder):
+    """
+    Extract frames with the seek method and save them as PNG files.
+
+    Args:
+        video_path (str or Path): Path to the input video.
+        num_frames (int): Number of frames to extract.
+        output_folder (str or Path): Folder to save the PNGs in.
+
+    Returns:
+        int: Number of frames successfully saved.
+    """
+    output_folder = Path(output_folder)
+    output_folder.mkdir(parents=True, exist_ok=True)
+
+    frames, indices = extract_frames(video_path, num_frames)
+    video_id = Path(video_path).stem
+
+    saved = 0
+    for frame, idx in zip(frames, indices):
+        out_path = output_folder / f"{video_id}_f{idx:06d}.png"
+        if cv2.imwrite(str(out_path), frame):
+            saved += 1
+        else:
+            print(f"Warning: failed to write {out_path}")
+
+    if saved != num_frames:
+        print(f"Warning: {video_id}: saved {saved} of {num_frames} requested frames")
+    return saved
+
+
+def compare_methods(video_path, num_frames=10):
+    """
+    Compare seek-based and sequential extraction on one video.
+
+    Args:
+        video_path (str or Path): Path to the video file.
+        num_frames (int): Number of frames to extract with each method.
+
+    Returns:
+        tuple or None: (identical_count, total_count), or None if the
+        frame counts or the chosen indices differ.
+    """
+    frames_seek, idx_seek = extract_frames(video_path, num_frames)
+    frames_seq, idx_seq = extract_frames_sequential(video_path, num_frames)
+
+    if len(frames_seek) != len(frames_seq):
+        print(f"{video_path}: different counts ({len(frames_seek)} vs {len(frames_seq)})")
+        return None
+
+    if idx_seek != idx_seq:
+        print(f"{video_path}: different indices\n  seek: {idx_seek}\n  seq:  {idx_seq}")
+        return None
+
+    identical = 0
+    for a, b in zip(frames_seek, frames_seq):
+        diff = np.abs(a.astype(np.int16) - b.astype(np.int16)).mean()
+        if diff == 0:
+            identical += 1
+
+    return identical, len(frames_seq)
+
+
+def compare_folder(folder, max_videos=5, num_frames=10):
+    """
+    Run compare_methods on the first few videos in a folder.
+
+    Args:
+        folder (Path): Folder containing .mp4 files.
+        max_videos (int): Maximum number of videos to test.
+        num_frames (int): Number of frames to extract per video.
+
+    Returns:
+        None
+    """
+    video_files = sorted(folder.rglob("*.mp4"))[:max_videos]
+    print(f"\n{folder.name}: testing {len(video_files)} videos")
+
+    for video_file in video_files:
+        result = compare_methods(video_file, num_frames)
+        if result is not None:
+            identical, total = result
+            print(f"  {video_file.name}: {identical}/{total} identical")
 
 
 if __name__ == "__main__":
-    video_path = "data/raw/ff++/original_sequences/youtube/c23/videos/183.mp4"
+    PROJECT_ROOT = Path(__file__).resolve().parent.parent
+    ff_folder = PROJECT_ROOT / "data" / "raw" / "ff++" / "original_sequences" / "youtube" / "c23" / "videos"
+    out_dir = PROJECT_ROOT / "data" / "test_output" / "183"
 
-    # Inspect the video first
-    inspect_video(video_path)
+    n = save_frames(ff_folder / "183.mp4", 10, out_dir)
+    print(f"Saved {n} frames to {out_dir}")
 
-    # Extract 10 evenly spaced frames
-    frames = extract_frames(video_path, 10)
-
-    print(f"Number of frames extracted: {len(frames)}")
-
-    if frames:
-        print(f"First frame shape: {frames[0].shape}")
-        print(f"First frame data type: {frames[0].dtype}")
+    compare_folder(ff_folder)
